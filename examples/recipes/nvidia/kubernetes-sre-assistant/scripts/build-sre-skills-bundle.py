@@ -15,11 +15,11 @@ import re
 import tarfile
 
 
-ALLOWED_ROOTS = frozenset({"kubernetes-sre", "openshift-llm-deploy"})
+ALLOWED_ROOTS = frozenset({"kubernetes-sre", "llm-deploy"})
 REQUIRED_FILES = frozenset(
     {
         "kubernetes-sre/SKILL.md",
-        "openshift-llm-deploy/SKILL.md",
+        "llm-deploy/SKILL.md",
     }
 )
 EXCLUDED_PREFIXES: tuple[str, ...] = ()
@@ -61,7 +61,7 @@ def is_runtime_payload(relative: PurePosixPath) -> bool:
         or relative.name in LEGAL_FILENAMES
         or lowered_parts.intersection(RUNTIME_SUPPORT_DIRECTORIES)
         or (
-            relative.parts[0] == "openshift-llm-deploy"
+            relative.parts[0] == "llm-deploy"
             and "references" in lowered_parts
         )
     )

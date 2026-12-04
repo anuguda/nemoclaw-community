@@ -82,7 +82,7 @@
               "properties": {"enabled": {"type": "boolean"}},
               "required": ["enabled"]
             },
-            "openshiftLlmDeploy": {
+            "llmDeploy": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
@@ -199,7 +199,7 @@
               "required": ["enabled", "targetNamespace", "modelRunnerServiceAccount", "hfTokenSecretRef", "metrics", "dynamo", "deletion"]
             }
           },
-          "required": ["bundle", "utilityImage", "cli", "rbac", "proxy", "networkPolicy", "openshiftLlmDeploy"]
+          "required": ["bundle", "utilityImage", "cli", "rbac", "proxy", "networkPolicy", "llmDeploy"]
         }
       },
       "required": ["sre"]

@@ -98,10 +98,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError('metrics redirects are refused')
 
 
+def scoped_namespaces(namespaces):
+    if (not isinstance(namespaces, (list, tuple)) or not namespaces
+            or any(not isinstance(ns, str) or len(ns) > 63
+                   or not re.fullmatch(r'[a-z0-9](?:[-a-z0-9]*[a-z0-9])?', ns)
+                   for ns in namespaces)):
+        raise ValueError('storage monitoring requires explicit exact scoped namespaces')
+    return tuple(sorted(set(namespaces)))
+
+
 class PrometheusMetrics:
     """Use source sample timestamps, not instant-query evaluation timestamps."""
-    def __init__(self, config):
+    def __init__(self, config, namespaces):
         self.cfg = config
+        self.namespaces = scoped_namespaces(namespaces)
         self.sources = {}
 
     def query(self, expression):
@@ -128,7 +138,10 @@ class PrometheusMetrics:
         data = json.loads(raw)
         if data.get('status') != 'success' or data.get('data', {}).get('resultType') != 'vector':
             raise ValueError('metrics response is not a successful vector')
-        series = data['data']['result']
+        # Filter before duplicate/value validation: unrelated RWX series must
+        # not invalidate monitored PVCs, even if a provider ignores selectors.
+        series = [row for row in data['data']['result']
+                  if row['metric'].get('namespace') in self.namespaces]
         values = validate_samples(series)
         sources = {}
         for row in series:
@@ -146,7 +159,8 @@ class PrometheusMetrics:
         label, cluster = self.cfg.get('cluster_label', 'cluster'), self.cfg.get('cluster_value')
         if not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]*', label) or not isinstance(cluster, str) or not cluster:
             raise ValueError('configure an explicit cluster label/value for storage metrics')
-        selector = '{' + label + '=' + json.dumps(cluster) + '}'
+        namespace_pattern = '|'.join(re.escape(ns) for ns in self.namespaces)
+        selector = '{' + label + '=' + json.dumps(cluster) + ',namespace=~' + json.dumps(namespace_pattern) + '}'
         expressions = ['kubelet_volume_stats_used_bytes' + selector,
                        'kubelet_volume_stats_capacity_bytes' + selector,
                        'timestamp(kubelet_volume_stats_used_bytes' + selector + ')',
@@ -167,8 +181,9 @@ class StorageController:
         self.cfg = {**DEFAULTS, **config}
         self.cfg['metrics'] = {**DEFAULTS['metrics'], **config.get('metrics', {})}
         self.client, self.memory, self.notifier = client, memory, notifier
-        self.namespaces, self.clock, self.policy = namespaces, clock, policy
-        self.metrics = metrics or PrometheusMetrics(self.cfg['metrics'])
+        self.namespaces = scoped_namespaces(namespaces)
+        self.clock, self.policy = clock, policy
+        self.metrics = metrics or PrometheusMetrics(self.cfg['metrics'], self.namespaces)
         self.state = memory.data.setdefault('storage', {'observations': {}, 'deliveries': {}, 'records': []})
         self.expansions = 0
 
@@ -306,11 +321,45 @@ class StorageController:
         self.memory.save()
         return result
 
+    def _collector_status(self, failed):
+        """Persist one scoped incident, replacing obsolete retry payloads."""
+        incident = self.state.setdefault('collector', {})
+        scope = list(self.namespaces)
+        changed = incident.get('active', False) != failed or incident.get('namespaces') != scope
+        key = 'metrics-collector'
+        entry = self.state['deliveries'].get(key)
+        reminder = (failed and not changed and entry is not None
+                    and self.clock() - entry['created'] >= max(86400, self.cfg['notification_dedupe_seconds'])
+                    and all(status['ok'] or status['attempts'] >= self.cfg['notification_max_attempts']
+                            for status in entry['sinks'].values()))
+        if not changed and not reminder:
+            return None
+        was_active = incident.get('active', False) and incident.get('namespaces') == scope
+        incident.update(active=failed, namespaces=scope)
+        # No recovery on first successful observation. Scope changes invalidate
+        # old payloads, including failed sends, before any sink is attempted.
+        self.state['deliveries'].pop(key, None)
+        if not failed and not was_active:
+            self.memory.save()
+            return None
+        record = {'outcome': 'collector_failed' if failed else 'collector_recovered',
+                  'namespaces': scope, 'checked_at': self.clock(),
+                  'detail': ('Scoped PVC metrics collection failed. Kubelet utilization is unavailable; '
+                             'no capacity decision is authorized from missing metrics. Check metrics endpoint '
+                             'connectivity, CA/token access, cluster identity and duplicate series within '
+                             'monitored namespaces. Provider details are withheld.' if failed else
+                             'Scoped PVC metrics collection resumed. This confirms collection only, not '
+                             'PVC or guest filesystem health; inspect independent storage incidents.')}
+        self.state['deliveries'][key] = {'record': record, 'created': self.clock(), 'sinks': {}}
+        self.memory.save()
+        return record
+
     def _deliver(self):
         # Retry each sink independently; never rerun an expansion to retry email.
         for key, entry in list(self.state['deliveries'].items()):
             record = entry['record']
-            event = 'healed' if record['outcome'] == 'healed' else 'heal_failed' if record['outcome'] == 'failed' else 'escalated'
+            collector = record['outcome'] in ('collector_failed', 'collector_recovered')
+            event = 'healed' if record['outcome'] in ('healed', 'collector_recovered') else 'heal_failed' if record['outcome'] == 'failed' else 'escalated'
             if not self.notifier.wants(event):
                 continue
             pairs = [(label, record.get(field)) for label, field in (
@@ -319,12 +368,18 @@ class StorageController:
                 ('Target size', 'target'), ('Reported capacity', 'capacity'), ('VM', 'vm'),
                 ('Guest mount', 'guest_mount'), ('Guest device', 'guest_device'),
                 ('Guest filesystem', 'guest_filesystem')) if record.get(field) is not None]
-            message = Message(event, f"Storage auto-heal: {record['outcome']} - {record['namespace']}/{record['pvc']}",
-                              [Section('kv', 'Storage incident', pairs), Section('text', 'Evidence / action', record['detail']),
-                               Section('text', 'DataVolume', record['datavolume_spec_note']),
-                               Section('steps', 'Read-only checks', [f"kubectl get pvc {record['pvc']} -n {record['namespace']} -o yaml",
-                                   f"kubectl get events -n {record['namespace']} --field-selector involvedObject.name={record['pvc']} --sort-by=.lastTimestamp"])],
-                              'high' if event != 'healed' else 'info', {'storage': record})
+            if collector:
+                message = Message(event, f"Storage metrics collector: {record['outcome']}",
+                                  [Section('kv', 'Collection scope', [('Namespaces', ', '.join(record['namespaces']))]),
+                                   Section('text', 'Evidence / action', record['detail'])],
+                                  'high' if event != 'healed' else 'info', {'storage': record})
+            else:
+                message = Message(event, f"Storage auto-heal: {record['outcome']} - {record['namespace']}/{record['pvc']}",
+                                  [Section('kv', 'Storage incident', pairs), Section('text', 'Evidence / action', record['detail']),
+                                   Section('text', 'DataVolume', record['datavolume_spec_note']),
+                                   Section('steps', 'Read-only checks', [f"kubectl get pvc {record['pvc']} -n {record['namespace']} -o yaml",
+                                       f"kubectl get events -n {record['namespace']} --field-selector involvedObject.name={record['pvc']} --sort-by=.lastTimestamp"])],
+                                  'high' if event != 'healed' else 'info', {'storage': record})
             if record.get('vm'):
                 message.sections.append(Section('steps', 'Admin / VM owner follow-up (manual only)', guest_steps(record)))
             for sink in self.notifier.sinks:
@@ -341,7 +396,7 @@ class StorageController:
                     status['ok'] = bool(sink.send(message))
                 except Exception:
                     status['ok'] = False
-            if self.clock() - entry['created'] > max(86400, self.cfg['notification_dedupe_seconds']):
+            if not collector and self.clock() - entry['created'] > max(86400, self.cfg['notification_dedupe_seconds']):
                 del self.state['deliveries'][key]
         self.memory.save()
 
@@ -431,14 +486,16 @@ class StorageController:
             automatic = automatic and not self.policy.cfg.get('paused') and not self.policy.cfg.get('dry_run') and self.policy.cfg.get('mode', 'observe') in ('safe', 'assisted')
         self.expansions = 0
         records = []
-        self._deliver()
+        collector_failed = False
         try:
             samples = self.metrics()
         except Exception:
             # Never persist provider response bodies, URLs or credentials.
             samples = {}
-        if not self.namespaces:
-            raise ValueError('storage monitoring requires explicit scoped namespaces')
+            collector_failed = True
+        collector_record = self._collector_status(collector_failed)
+        if collector_record:
+            records.append(collector_record)
         for namespace in self.namespaces:
             pvcs = self.client.list(k.ResourceRef('', 'v1', 'persistentvolumeclaims', namespace))
             # Optional API, but a discovered KubeVirt API with failed inventory
@@ -458,7 +515,22 @@ class StorageController:
                         if record:
                             records.append(record)
                             continue
-                    sample = self._guest(pvc, vmis) or self._sample(samples.get((namespace, meta['name'])))
+                    sample = self._guest(pvc, vmis)
+                    if sample is None:
+                        if not collector_failed:
+                            sample = self._sample(samples.get((namespace, meta['name'])))
+                        # Retire only legacy generic utilization alerts for a
+                        # confirmed non-guest PVC before retrying queued sends.
+                        for key, entry in list(self.state['deliveries'].items()):
+                            old = entry['record']
+                            if (old.get('uid') == meta['uid'] and old.get('outcome') == 'unknown'
+                                    and old.get('detail') == 'fresh utilization, VM mapping or operation state unavailable; no mutation'
+                                    and not old.get('target') and not old.get('vm')):
+                                del self.state['deliveries'][key]
+                        if collector_failed:
+                            observation.pop('above_since', None)
+                            observation.pop('last_observed', None)
+                            continue
                     created = meta.get('creationTimestamp')
                     if created:
                         from datetime import datetime

@@ -148,7 +148,7 @@ class StorageTests(unittest.TestCase):
         for rows in ([row('foreign', 'a', 90)] * 4,
                      [row('local', 'a', 90), row('local', 'b', 100),
                       row('local', 'a', 1000), row('local', 'b', 1000)]):
-            metrics = PrometheusMetrics({'url': 'https://metrics.example', 'cluster_label': 'cluster', 'cluster_value': 'local'})
+            metrics = PrometheusMetrics({'url': 'https://metrics.example', 'cluster_label': 'cluster', 'cluster_value': 'local'}, ['test'])
             replies = [io.BytesIO(json.dumps({'status': 'success', 'data': {
                 'resultType': 'vector', 'result': [r]}}).encode()) for r in rows]
             with mock.patch('sre_autoheal.storage.urllib.request.build_opener') as opener:
@@ -157,7 +157,7 @@ class StorageTests(unittest.TestCase):
                     metrics()
 
     def test_prometheus_consistent_cluster_sources_are_joined(self):
-        metrics = PrometheusMetrics({'url': 'https://metrics.example', 'cluster_label': 'cluster', 'cluster_value': 'local'})
+        metrics = PrometheusMetrics({'url': 'https://metrics.example', 'cluster_label': 'cluster', 'cluster_value': 'local'}, ['test'])
         replies = [io.BytesIO(json.dumps({'status': 'success', 'data': {'resultType': 'vector', 'result': [
             {'metric': {'namespace': 'test', 'persistentvolumeclaim': 'data', 'cluster': 'local', 'node': 'a'},
              'value': [1000, str(value)]}]}}).encode()) for value in (90, 100, 999, 998)]
@@ -166,6 +166,179 @@ class StorageTests(unittest.TestCase):
             samples = metrics()
             self.assertEqual(samples[('test', 'data')]['timestamp'], 998)
             self.assertEqual(samples[('test', 'data')]['capacity'], 100)
+
+    def test_prometheus_scopes_every_query_and_filters_foreign_duplicates_first(self):
+        metrics = PrometheusMetrics({'url': 'https://metrics.example', 'cluster_value': 'local'}, ['test', 'team-a'])
+        def row(namespace, value):
+            return {'metric': {'namespace': namespace, 'persistentvolumeclaim': 'data',
+                               'cluster': 'local'}, 'value': [1000, str(value)]}
+        replies = [io.BytesIO(json.dumps({'status': 'success', 'data': {'resultType': 'vector', 'result': [
+            row('test', value), row('runai-inference', 'NaN'), row('runai-inference', 'invalid'),
+            row('test-extra', 'invalid'), row('pretest', 'invalid')]}}).encode())
+                   for value in (90, 100, 999, 998)]
+        with mock.patch('sre_autoheal.storage.urllib.request.build_opener') as opener:
+            opener.return_value.open.side_effect = replies
+            self.assertEqual(metrics(), {('test', 'data'): {'used': 90, 'capacity': 100, 'timestamp': 998}})
+            calls = opener.return_value.open.call_args_list
+            self.assertEqual(len(calls), 4)
+            for call in calls:
+                from urllib.parse import parse_qs, urlsplit
+                expression = parse_qs(urlsplit(call.args[0].full_url).query)['query'][0]
+                self.assertIn('namespace=~', expression)
+                self.assertIn('cluster="local"', expression)
+                selector = expression[expression.index('{') + 1:expression.index('}')]
+                pattern = json.loads(selector.split('namespace=~')[1])
+                import re
+                self.assertIsNotNone(re.fullmatch(pattern, 'team-a'))
+                self.assertIsNotNone(re.fullmatch(pattern, 'test'))
+                self.assertIsNone(re.fullmatch(pattern, 'test-extra'))
+                self.assertIsNone(re.fullmatch(pattern, 'pretest'))
+
+    def test_prometheus_monitored_duplicates_fail_closed(self):
+        metrics = PrometheusMetrics({'url': 'https://metrics.example', 'cluster_value': 'local'}, ['test'])
+        row = {'metric': {'namespace': 'test', 'persistentvolumeclaim': 'data', 'cluster': 'local'},
+               'value': [1000, '90']}
+        reply = io.BytesIO(json.dumps({'status': 'success', 'data': {
+            'resultType': 'vector', 'result': [row, row]}}).encode())
+        with mock.patch('sre_autoheal.storage.urllib.request.build_opener') as opener:
+            opener.return_value.open.return_value = reply
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                metrics()
+
+    def test_metrics_scope_required_before_network_or_inventory(self):
+        for scope in (None, [], ['*'], ['test.*'], ['test|foreign'], [''], 'test'):
+            with self.subTest(scope=scope), \
+                 mock.patch('sre_autoheal.storage.urllib.request.build_opener') as opener, \
+                 mock.patch.object(self.cluster, 'list') as inventory:
+                with self.assertRaises(ValueError):
+                    PrometheusMetrics({'url': 'https://metrics.example'}, scope)
+                with self.assertRaises(ValueError):
+                    StorageController(self.cfg, self.cluster, self.state, self.notify, scope,
+                                      metrics=lambda: self.sample)
+                opener.assert_not_called()
+                inventory.assert_not_called()
+
+    def failed_collection(self):
+        return StorageController(self.cfg, self.cluster, self.state, self.notify, ['test'],
+                                 metrics=mock.Mock(side_effect=ValueError('secret-provider-body token=secret')),
+                                 clock=lambda: self.now).run_cycle()
+
+    def test_collector_failure_one_durable_incident_across_hourly_restarts(self):
+        self.cfg['mode'] = 'automatic'
+        self.state.data['storage'] = {'observations': {'uid-1': {'above_since': 1, 'last_observed': 900}},
+                                      'deliveries': {}, 'records': []}
+        first = self.failed_collection()
+        self.assertEqual([r['outcome'] for r in first], ['collector_failed'])
+        snapshot = copy.deepcopy(self.state.data)
+        self.now += 3600
+        self.assertEqual(self.failed_collection(), [])
+        self.assertEqual(snapshot, self.state.data)
+        self.assertEqual(len(self.notify.sinks[0].messages), 1)
+        message = self.notify.sinks[0].messages[0]
+        self.assertIn('test', message.text)
+        self.assertIn('duplicate series', message.text)
+        self.assertNotIn('secret-provider', message.text)
+        self.assertNotIn('secret-provider', json.dumps(self.state.data))
+        self.assertFalse(self.cluster.writes)
+        self.now += 86400
+        self.failed_collection()
+        self.assertEqual(len(self.notify.sinks[0].messages), 2)
+
+    def test_collector_sinks_retry_independently_and_recovery_supersedes_failure(self):
+        second = Sink()
+        second.name = 'slack'
+        second.ok = False
+        self.notify.sinks.append(second)
+        self.failed_collection()
+        self.now += 60
+        self.failed_collection()
+        self.assertEqual(len(self.notify.sinks[0].messages), 1)
+        self.assertEqual(len(second.messages), 2)
+        self.sample[('test', 'data')].update(used=GIB * .2, timestamp=self.now)
+        self.cycle()
+        self.assertEqual(second.messages[-1].payload['storage']['outcome'], 'collector_recovered')
+        self.assertIn('not PVC or guest filesystem health', second.messages[-1].text)
+        second.ok = True
+        self.now += 60
+        self.sample[('test', 'data')]['timestamp'] = self.now
+        self.cycle()
+        self.assertEqual(len(self.notify.sinks[0].messages), 2)
+        self.assertEqual([m.payload['storage']['outcome'] for m in second.messages],
+                         ['collector_failed', 'collector_failed', 'collector_recovered', 'collector_recovered'])
+        self.now += 60
+        self.sample[('test', 'data')]['timestamp'] = self.now
+        self.cycle()
+        self.assertEqual(len(second.messages), 4)
+
+    def test_collector_retry_delay_cap_and_sink_policy_survive_restart(self):
+        denied = Sink()
+        denied.name = 'slack'
+        self.notify.sinks.append(denied)
+        self.notify.allows_sink = lambda message, name: name == 'email'
+        self.notify.sinks[0].ok = False
+        self.failed_collection()
+        self.failed_collection()
+        self.assertEqual(len(self.notify.sinks[0].messages), 1)
+        for _ in range(4):
+            self.now += 60
+            self.failed_collection()
+        self.assertEqual(len(self.notify.sinks[0].messages), 3)
+        self.assertFalse(denied.messages)
+        self.sample[('test', 'data')].update(used=0, timestamp=self.now)
+        self.cycle()
+        self.assertEqual(self.notify.sinks[0].messages[-1].payload['storage']['outcome'], 'collector_recovered')
+        self.assertEqual(self.state.data['storage']['deliveries']['metrics-collector']['sinks']['email']['attempts'], 1)
+        self.assertFalse(denied.messages)
+
+    def test_legacy_unknown_removed_on_fresh_recovery_without_failure_replay(self):
+        self.sample = {}
+        self.notify.sinks[0].ok = False
+        self.cycle()
+        self.now += 60
+        self.notify.sinks[0].messages.clear()
+        self.sample = {('test', 'data'): {'used': 0, 'capacity': GIB, 'timestamp': self.now}}
+        self.cycle()
+        self.assertFalse(self.notify.sinks[0].messages)
+        self.assertFalse(self.state.data['storage']['deliveries'])
+
+    def test_new_failure_supersedes_retryable_recovery(self):
+        self.failed_collection()
+        self.notify.sinks[0].ok = False
+        self.sample[('test', 'data')]['used'] = 0
+        self.cycle()
+        self.now += 60
+        self.failed_collection()
+        self.assertEqual([m.payload['storage']['outcome'] for m in self.notify.sinks[0].messages],
+                         ['collector_failed', 'collector_recovered', 'collector_failed'])
+
+    def test_collector_retires_legacy_unknown_but_keeps_independent_pending_failure(self):
+        self.sample = {}
+        self.notify.sinks[0].ok = False
+        self.cycle()
+        deliveries = self.state.data['storage']['deliveries']
+        legacy = copy.deepcopy(next(iter(deliveries.values())))
+        independent = copy.deepcopy(legacy)
+        independent['record'].update(uid='other', pvc='other', outcome='failed', detail='resize verification exceeded budget')
+        deliveries['independent'] = independent
+        self.now += 60
+        self.notify.sinks[0].messages.clear()
+        self.failed_collection()
+        self.assertEqual(set(deliveries), {'metrics-collector', 'independent'})
+        self.assertEqual({m.payload['storage']['outcome'] for m in self.notify.sinks[0].messages},
+                         {'collector_failed', 'failed'})
+
+    def test_collector_failure_preserves_guest_unknown_and_pending_safety(self):
+        self.vm()
+        self.cluster.vmis[0]['status']['conditions'] = []
+        self.assertEqual([r['outcome'] for r in self.failed_collection()], ['collector_failed', 'unknown'])
+        self.cluster.vmis = []
+        self.cfg['mode'] = 'automatic'
+        self.sample[('test', 'data')]['used'] = GIB * .9
+        self.cycle()
+        self.now += 301
+        result = self.failed_collection()
+        self.assertIn('failed', [r['outcome'] for r in result])
+        self.assertEqual(sum('spec' in body for _, body in self.cluster.writes), 1)
 
     def test_watch_engine_uses_configured_namespace_without_cli_override(self):
         self.sample[('test', 'data')]['timestamp'] = time.time()

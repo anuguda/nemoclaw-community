@@ -33,8 +33,8 @@ DEPLOYER_SCRIPTS = DEPLOYER_DIR / "files" / "scripts"
 RECIPE_SOURCE = "kubernetes-sre-assistant/templates"
 DEPLOYER_SOURCE = "kubernetes-sre-assistant/charts/deployer/templates"
 
-ALLOWED_SRE_BUNDLE_ROOTS = {"kubernetes-sre", "openshift-llm-deploy"}
-REQUIRED_SRE_BUNDLE_FILES = {"kubernetes-sre/SKILL.md", "openshift-llm-deploy/SKILL.md"}
+ALLOWED_SRE_BUNDLE_ROOTS = {"kubernetes-sre", "llm-deploy"}
+REQUIRED_SRE_BUNDLE_FILES = {"kubernetes-sre/SKILL.md", "llm-deploy/SKILL.md"}
 RUNTIME_SUPPORT_DIRECTORIES = {"scripts", "templates", "tools", "workflows", "resources"}
 LEGAL_FILENAMES = {"LICENSE", "LICENSE.md", "NOTICE", "NOTICE.md", "SOURCE_NOTICES.md"}
 EXCLUDED_SRE_BUNDLE_PREFIXES: set[str] = set()
@@ -45,7 +45,7 @@ BROAD_MODE = (
     "--set-string",
     "global.sre.rbac.dangerousAcknowledgement=I_ACKNOWLEDGE_CLUSTER_WIDE_NO_DELETE",
 )
-MODEL_SKILL = (*BROAD_MODE, "--set", "global.sre.openshiftLlmDeploy.enabled=true")
+MODEL_SKILL = (*BROAD_MODE, "--set", "global.sre.llmDeploy.enabled=true")
 
 
 def reviewed_skill_source_files() -> set[str]:
@@ -69,7 +69,7 @@ def reviewed_skill_source_files() -> set[str]:
             relative.name == "SKILL.md"
             or relative.name in LEGAL_FILENAMES
             or lowered_parts.intersection(RUNTIME_SUPPORT_DIRECTORIES)
-            or (relative.parts[0] == "openshift-llm-deploy" and "references" in lowered_parts)
+            or (relative.parts[0] == "llm-deploy" and "references" in lowered_parts)
         ):
             continue
         reviewed.add(name)
@@ -494,7 +494,7 @@ class RecipeTest(unittest.TestCase):
             self.assertEqual(mounts[path]["sub_path"], sub_path)
             self.assertTrue(mounts[path]["read_only"])
         self.assertNotIn("/sandbox/.hermes", mounts)
-        self.assertNotIn("/sandbox/.hermes/skills/openshift-llm-deploy", mounts)
+        self.assertNotIn("/sandbox/.hermes/skills/llm-deploy", mounts)
         self.assertEqual(config["seedPlugins"], [{"name": "sre", "identity": digest}])
         self.assertEqual(config["sandboxName"], "sre-hermes")
 
@@ -520,7 +520,7 @@ class RecipeTest(unittest.TestCase):
         for fragment in ("host: sre-sre-proxy.ops.svc.cluster.local", "port: 8001", "protocol: rest", "tls: skip", "method: PATCH", "path: /chart-bin/oc"):
             self.assertIn(fragment, block)
         self.assertNotIn("method: POST", block)
-        self.assertNotIn("openshift_llm_delete", policy)
+        self.assertNotIn("llm_delete", policy)
         self.assertNotIn("model_release_metadata", policy)
 
         client = self.rendered_from_source(rendered, f"{DEPLOYER_SOURCE}/operator-client.yaml")
@@ -605,9 +605,9 @@ class RecipeTest(unittest.TestCase):
             with self.subTest(profile=profile):
                 capabilities = ("--api-versions", "security.openshift.io/v1") if profile == "values-openshift.yaml" else ()
                 rendered = self.render("-f", str(CHART_DIR / profile), *MODEL_SKILL,
-                                       "--set", "global.sre.openshiftLlmDeploy.targetNamespace=models",
-                                       "--set", "global.sre.openshiftLlmDeploy.hfTokenSecretRef.name=model-hf",
-                                       "--set", "global.sre.openshiftLlmDeploy.hfTokenSecretRef.key=download-token", *capabilities)
+                                       "--set", "global.sre.llmDeploy.targetNamespace=models",
+                                       "--set", "global.sre.llmDeploy.hfTokenSecretRef.name=model-hf",
+                                       "--set", "global.sre.llmDeploy.hfTokenSecretRef.key=download-token", *capabilities)
                 proxy = self.rendered_from_source(rendered, f"{RECIPE_SOURCE}/sre-proxy.yaml")
                 self.assertIn('name: PROXY_HF_SECRET_NAMESPACE\n              value: "models"', proxy)
                 self.assertIn('name: PROXY_HF_SECRET_NAME\n              value: "model-hf"', proxy)
@@ -653,44 +653,44 @@ class RecipeTest(unittest.TestCase):
 
     def test_full_model_skill_requires_broad_no_delete_mode(self) -> None:
         self.assert_helm_rejected(
-            "template", "sre", str(CHART_DIR), "--set", "global.sre.openshiftLlmDeploy.enabled=true",
+            "template", "sre", str(CHART_DIR), "--set", "global.sre.llmDeploy.enabled=true",
             expected="global.sre.rbac.mode=broad-no-delete",
         )
         rendered = self.render(*MODEL_SKILL, "--set", "deployer.operatorClient.enabled=true")
         config = self.bootstrap_config(rendered)
         mounts = self.mounts_by_path(config)
-        self.assertIn("/sandbox/.hermes/skills/openshift-llm-deploy", mounts)
+        self.assertIn("/sandbox/.hermes/skills/llm-deploy", mounts)
         self.assertEqual(config["agentEnv"]["KUBECONFIG"], "/sandbox/.hermes/sre-kubeconfig")
-        self.assertEqual(config["agentEnv"]["OPENSHIFT_LLM_TARGET_NAMESPACE"], "ops")
-        self.assertEqual(config["agentEnv"]["OPENSHIFT_LLM_RUNNER_SERVICE_ACCOUNT"], "sre-sre-llm-runner")
-        self.assertNotIn("OPENSHIFT_LLM_HF_SECRET_NAME", config["agentEnv"])
-        self.assertNotIn("OPENSHIFT_LLM_HF_SECRET_KEY", config["agentEnv"])
+        self.assertEqual(config["agentEnv"]["LLM_TARGET_NAMESPACE"], "ops")
+        self.assertEqual(config["agentEnv"]["LLM_RUNNER_SERVICE_ACCOUNT"], "sre-sre-llm-runner")
+        self.assertNotIn("LLM_HF_SECRET_NAME", config["agentEnv"])
+        self.assertNotIn("LLM_HF_SECRET_KEY", config["agentEnv"])
         seed = self.rendered_from_source(rendered, f"{DEPLOYER_SOURCE}/seed-job.yaml")
         self.assertIn("name: HF_TOKEN_INTAKE_JSON", seed)
         self.assertIn("name: DYNAMO_DEFAULTS_JSON", seed)
         self.assertIn("model_release_metadata", self.rendered_policy(rendered))
         client = self.rendered_from_source(rendered, f"{DEPLOYER_SOURCE}/operator-client.yaml")
-        self.assertIn('value: "kubernetes-sre,openshift-llm-deploy"', client)
+        self.assertIn('value: "kubernetes-sre,llm-deploy"', client)
         runner = self.rendered_from_source(rendered, f"{RECIPE_SOURCE}/model-runner-serviceaccount.yaml")
         self.assertIn("name: sre-sre-llm-runner", runner)
         self.assertIn("automountServiceAccountToken: false", runner)
 
     def test_values_require_model_deletion_namespace(self) -> None:
         self.assert_helm_rejected(
-            "template", "sre", str(CHART_DIR), *MODEL_SKILL, "--set", "global.sre.openshiftLlmDeploy.deletion.enabled=true",
-            expected="global.sre.openshiftLlmDeploy.deletion.namespace",
+            "template", "sre", str(CHART_DIR), *MODEL_SKILL, "--set", "global.sre.llmDeploy.deletion.enabled=true",
+            expected="global.sre.llmDeploy.deletion.namespace",
         )
 
     def test_model_delete_is_limited_to_acknowledged_namespace(self) -> None:
         rendered = self.render(
             *MODEL_SKILL,
-            "--set", "global.sre.openshiftLlmDeploy.deletion.enabled=true",
-            "--set-string", "global.sre.openshiftLlmDeploy.targetNamespace=models-eval",
-            "--set-string", "global.sre.openshiftLlmDeploy.deletion.namespace=models-eval",
-            "--set-string", "global.sre.openshiftLlmDeploy.deletion.dangerousAcknowledgement=I_ACKNOWLEDGE_NAMESPACE_MODEL_DELETE",
-            "--set-string", "global.sre.openshiftLlmDeploy.deletion.allowedResources[0].apiGroup=serving.kserve.io",
-            "--set-string", "global.sre.openshiftLlmDeploy.deletion.allowedResources[0].resource=inferenceservices",
-            "--set-string", "global.sre.openshiftLlmDeploy.deletion.allowedResources[0].name=owned-model",
+            "--set", "global.sre.llmDeploy.deletion.enabled=true",
+            "--set-string", "global.sre.llmDeploy.targetNamespace=models-eval",
+            "--set-string", "global.sre.llmDeploy.deletion.namespace=models-eval",
+            "--set-string", "global.sre.llmDeploy.deletion.dangerousAcknowledgement=I_ACKNOWLEDGE_NAMESPACE_MODEL_DELETE",
+            "--set-string", "global.sre.llmDeploy.deletion.allowedResources[0].apiGroup=serving.kserve.io",
+            "--set-string", "global.sre.llmDeploy.deletion.allowedResources[0].resource=inferenceservices",
+            "--set-string", "global.sre.llmDeploy.deletion.allowedResources[0].name=owned-model",
         )
         rbac = self.rendered_from_source(rendered, f"{RECIPE_SOURCE}/model-delete-rbac.yaml")
         proxy = self.rendered_from_source(rendered, f"{RECIPE_SOURCE}/model-delete-proxy.yaml")
@@ -702,12 +702,12 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("value: exact-delete", proxy)
         self.assertIn("value: DELETE", proxy)
         config = self.bootstrap_config(rendered)
-        self.assertEqual(config["agentEnv"]["OPENSHIFT_LLM_DELETE_ENDPOINT"], "https://sre-sre-model-delete-proxy.ops.svc.cluster.local:8001")
-        self.assertEqual(config["agentEnv"]["OPENSHIFT_LLM_DELETE_NAMESPACE"], "models-eval")
-        self.assertNotIn("OPENSHIFT_LLM_DELETE_API", config["agentEnv"])
+        self.assertEqual(config["agentEnv"]["LLM_DELETE_ENDPOINT"], "https://sre-sre-model-delete-proxy.ops.svc.cluster.local:8001")
+        self.assertEqual(config["agentEnv"]["LLM_DELETE_NAMESPACE"], "models-eval")
+        self.assertNotIn("LLM_DELETE_API", config["agentEnv"])
         mounts = self.mounts_by_path(config)
         self.assertIn("/sandbox/.hermes/model-delete-kubeconfig", mounts)
-        self.assertIn("method: DELETE", self.network_policy_block(self.rendered_policy(rendered), "openshift_llm_delete"))
+        self.assertIn("method: DELETE", self.network_policy_block(self.rendered_policy(rendered), "llm_delete"))
         seed = self.rendered_from_source(rendered, f"{DEPLOYER_SOURCE}/seed-job.yaml")
         self.assertIn("name: MODEL_DELETE_PROXY_ENDPOINT", seed)
         network_policy = self.rendered_from_source(rendered, f"{RECIPE_SOURCE}/networkpolicy.yaml")
@@ -716,15 +716,15 @@ class RecipeTest(unittest.TestCase):
     def test_model_delete_requires_exact_resource_allowlist(self) -> None:
         self.assert_helm_rejected(
             "template", "sre", str(CHART_DIR), *MODEL_SKILL,
-            "--set", "global.sre.openshiftLlmDeploy.deletion.enabled=true",
-            "--set-string", "global.sre.openshiftLlmDeploy.targetNamespace=models-eval",
-            "--set-string", "global.sre.openshiftLlmDeploy.deletion.namespace=models-eval",
-            "--set-string", "global.sre.openshiftLlmDeploy.deletion.dangerousAcknowledgement=I_ACKNOWLEDGE_NAMESPACE_MODEL_DELETE",
+            "--set", "global.sre.llmDeploy.deletion.enabled=true",
+            "--set-string", "global.sre.llmDeploy.targetNamespace=models-eval",
+            "--set-string", "global.sre.llmDeploy.deletion.namespace=models-eval",
+            "--set-string", "global.sre.llmDeploy.deletion.dangerousAcknowledgement=I_ACKNOWLEDGE_NAMESPACE_MODEL_DELETE",
             expected="allowedResources",
         )
 
     def test_metrics_proxy_is_an_exact_read_only_opt_in(self) -> None:
-        rendered = self.render(*MODEL_SKILL, "--set", "global.sre.openshiftLlmDeploy.metrics.enabled=true")
+        rendered = self.render(*MODEL_SKILL, "--set", "global.sre.llmDeploy.metrics.enabled=true")
         proxy = self.rendered_from_source(rendered, f"{RECIPE_SOURCE}/metrics-proxy.yaml")
         rbac = self.rendered_from_source(rendered, f"{RECIPE_SOURCE}/metrics-rbac.yaml")
         config = self.bootstrap_config(rendered)
@@ -739,7 +739,7 @@ class RecipeTest(unittest.TestCase):
         self.assertNotIn("method: POST", metrics_block)
         openshift = self.render(
             "-f", str(CHART_DIR / "values-openshift.yaml"), *MODEL_SKILL,
-            "--set", "global.sre.openshiftLlmDeploy.metrics.enabled=true",
+            "--set", "global.sre.llmDeploy.metrics.enabled=true",
             "--api-versions", "security.openshift.io/v1",
         )
         self.assertIn("name: PROXY_UPSTREAM_CA_FILE", self.rendered_from_source(openshift, f"{RECIPE_SOURCE}/metrics-proxy.yaml"))
@@ -783,8 +783,8 @@ class RecipeTest(unittest.TestCase):
         builder_spec.loader.exec_module(builder)
         with tempfile.TemporaryDirectory() as directory:
             plugin = self.load_plugin("sre_plugin_scope", Path(directory), Path(directory))
-        expected_roots = frozenset({"kubernetes-sre", "openshift-llm-deploy"})
-        expected_required = frozenset({"kubernetes-sre/SKILL.md", "openshift-llm-deploy/SKILL.md"})
+        expected_roots = frozenset({"kubernetes-sre", "llm-deploy"})
+        expected_required = frozenset({"kubernetes-sre/SKILL.md", "llm-deploy/SKILL.md"})
         self.assertEqual(builder.ALLOWED_ROOTS, expected_roots)
         self.assertEqual(builder.REQUIRED_FILES, expected_required)
         self.assertEqual(plugin.ALLOWED_SRE_BUNDLE_ROOTS, expected_roots)
@@ -832,19 +832,19 @@ class RecipeTest(unittest.TestCase):
             for line in entries:
                 expected, name = line.split("  ", 1)
                 self.assertEqual(hashlib.sha256(archive.extractfile(name).read()).hexdigest(), expected)
-            for name in ("kubernetes-sre/SKILL.md", "openshift-llm-deploy/SKILL.md"):
+            for name in ("kubernetes-sre/SKILL.md", "llm-deploy/SKILL.md"):
                 skill_text = archive.extractfile(name).read().decode("utf-8")
                 self.assertIn(RUNTIME_SAFETY_MARKER, skill_text)
                 self.assertIn("Never build or publish custom images", skill_text)
                 self.assertIn("never use mutable image tags", skill_text)
-        self.assertTrue(any(name.startswith("openshift-llm-deploy/scripts/") for name in files))
+        self.assertTrue(any(name.startswith("llm-deploy/scripts/") for name in files))
         self.assertFalse(any(name.startswith(("devops/", "infrastructure/")) for name in files))
         self.assertFalse(any("__pycache__" in name or name.endswith(".pyc") for name in files))
 
     def test_bundled_skills_have_valid_unique_hermes_metadata(self) -> None:
         skills = CHART_DIR / "files" / "skills"
         names: dict[str, Path] = {}
-        skill_files = sorted(path for root in (skills / "kubernetes-sre", skills / "openshift-llm-deploy") for path in root.rglob("SKILL.md"))
+        skill_files = sorted(path for root in (skills / "kubernetes-sre", skills / "llm-deploy") for path in root.rglob("SKILL.md"))
         self.assertEqual(len(skill_files), 2)
         for path in skill_files:
             content = path.read_text(encoding="utf-8")
@@ -905,7 +905,7 @@ class RecipeTest(unittest.TestCase):
                 module.load_sre_bundle(traversal_root, traversal_digest, traversal_manifest_digest, traversal_parts)
 
             linked_root = root / "linked"
-            link_member = tarfile.TarInfo("openshift-llm-deploy/scripts/link")
+            link_member = tarfile.TarInfo("llm-deploy/scripts/link")
             link_member.type = tarfile.SYMTYPE
             link_member.linkname = "/etc/passwd"
             link_digest, link_manifest_digest, link_parts = self.write_test_skill_bundle(linked_root / "sre-skills.part-000", extra_members=[link_member])
@@ -924,8 +924,8 @@ class RecipeTest(unittest.TestCase):
             installed = skills / "kubernetes-sre" / "SKILL.md"
             self.assertTrue(installed.is_file())
             self.assertEqual(stat.S_IMODE(installed.parent.stat().st_mode), 0o555)
-            self.assertFalse((skills / "openshift-llm-deploy").exists())
-            for name in ("devops", "infrastructure"):
+            self.assertFalse((skills / "llm-deploy").exists())
+            for name in ("devops", "infrastructure", "openshift-llm-deploy"):
                 (skills / name).mkdir()
                 (skills / name / "SKILL.md").write_text("legacy\n", encoding="utf-8")
             payloads["kubernetes-sre/SKILL.md"] = b"updated\n"
@@ -934,6 +934,10 @@ class RecipeTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(installed.parent.stat().st_mode), 0o555)
             self.assertFalse((skills / "devops").exists())
             self.assertFalse((skills / "infrastructure").exists())
+            self.assertFalse((skills / "openshift-llm-deploy").exists())
+            (skills / "openshift-llm-deploy").mkdir()
+            module.reconcile_sre_skills(False, payloads)
+            self.assertFalse((skills / "openshift-llm-deploy").exists())
             with mock.patch.dict(
                 os.environ,
                 {
@@ -962,7 +966,7 @@ class RecipeTest(unittest.TestCase):
                 configured_defaults["modelRuntimeOverrides"] = {"example/model": {"maxModelLen": 32768}}
                 configured_defaults["allowOCSStorageTaintedNodes"] = True
                 with mock.patch.dict(os.environ, {"DYNAMO_DEFAULTS_JSON": json.dumps(configured_defaults)}):
-                    configured_text = module.model_configuration_payloads()["openshift-llm-deploy/dynamo-defaults.yaml"].decode()
+                    configured_text = module.model_configuration_payloads()["llm-deploy/dynamo-defaults.yaml"].decode()
                 self.assertIn("allowOCSStorageTaintedNodes: true", configured_text)
                 encoded_overrides = next(line.split(": ", 1)[1] for line in configured_text.splitlines()
                                          if line.startswith("modelRuntimeOverridesJSON:"))
@@ -971,11 +975,11 @@ class RecipeTest(unittest.TestCase):
                 with mock.patch.dict(os.environ, {"DYNAMO_DEFAULTS_JSON": json.dumps(configured_defaults)}):
                     with self.assertRaisesRegex(SystemExit, "invalid storage taint allowance"):
                         module.model_configuration_payloads()
-            self.assertTrue((skills / "openshift-llm-deploy" / "dynamo-defaults.yaml").is_file())
-            defaults_text = (skills / "openshift-llm-deploy" / "dynamo-defaults.yaml").read_text(encoding="utf-8")
+            self.assertTrue((skills / "llm-deploy" / "dynamo-defaults.yaml").is_file())
+            defaults_text = (skills / "llm-deploy" / "dynamo-defaults.yaml").read_text(encoding="utf-8")
             self.assertIn("allowOCSStorageTaintedNodes: false", defaults_text)
             self.assertIn('modelRuntimeOverridesJSON: "{}"', defaults_text)
-            self.assertIn("secretName: \"hf-token\"", (skills / "openshift-llm-deploy" / "hf-token-intake.yaml").read_text(encoding="utf-8"))
+            self.assertIn("secretName: \"hf-token\"", (skills / "llm-deploy" / "hf-token-intake.yaml").read_text(encoding="utf-8"))
 
     def test_seed_plugin_accepts_kubernetes_secret_projection_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1124,21 +1128,21 @@ class RecipeTest(unittest.TestCase):
             self.assertFalse(module.request_allowed("/apis/apps/v1/namespaces/models/deployments", "DELETE", "exact-delete"))
 
     def test_model_skill_uses_external_secret_reference_without_webui_cleanup(self) -> None:
-        skill = CHART_DIR / "files" / "skills" / "openshift-llm-deploy"
+        skill = CHART_DIR / "files" / "skills" / "llm-deploy"
         payload = (skill / "templates" / "model-download-job.yaml").read_text(encoding="utf-8")
         self.assertIn("serviceAccountName: ${MODEL_RUNNER_SERVICE_ACCOUNT}", payload)
         self.assertIn("automountServiceAccountToken: false", payload)
         self.assertIn("key: ${HF_SECRET_KEY}", payload)
         self.assertNotIn("/var/run/secrets/kubernetes.io/serviceaccount", payload)
         deployer = (skill / "scripts" / "deploy-model.sh").read_text(encoding="utf-8")
-        self.assertIn("OPENSHIFT_LLM_TARGET_NAMESPACE", deployer)
-        self.assertIn("OPENSHIFT_LLM_RUNNER_SERVICE_ACCOUNT", deployer)
+        self.assertIn("LLM_TARGET_NAMESPACE", deployer)
+        self.assertIn("LLM_RUNNER_SERVICE_ACCOUNT", deployer)
         verifier = (skill / "scripts" / "verify-openai-endpoint.sh").read_text(encoding="utf-8")
         self.assertIn("service-proxy", verifier)
         self.assertNotIn("port-forward", verifier)
 
     def test_metrics_skill_calls_the_direct_exact_proxy_path(self) -> None:
-        script = CHART_DIR / "files" / "skills" / "openshift-llm-deploy" / "scripts" / "query-metrics.sh"
+        script = CHART_DIR / "files" / "skills" / "llm-deploy" / "scripts" / "query-metrics.sh"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake_oc = root / "oc"
@@ -1161,7 +1165,7 @@ class RecipeTest(unittest.TestCase):
             self.assertNotIn("/services/", arguments_log.read_text(encoding="utf-8"))
 
     def test_model_renderer_rejects_multiline_scalars_and_quotes_trtllm_args(self) -> None:
-        module = self.load_script("sre_model_renderer", "files", "skills", "openshift-llm-deploy", "scripts", "render-template.py")
+        module = self.load_script("sre_model_renderer", "files", "skills", "llm-deploy", "scripts", "render-template.py")
         with self.assertRaisesRegex(Exception, "line break"):
             module.parse_assignment("PVC_SIZE=20Gi\n---\nkind: ConfigMap")
         key, value = module.parse_assignment("TRTLLM_ENGINE_ARGS=--engine-name $(touch /tmp/should-not-run)")
@@ -1169,7 +1173,7 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(shlex.split(value), ["--engine-name", "$(touch", "/tmp/should-not-run)"])
 
     def test_model_deployer_rejects_manifest_injection_before_cluster_access(self) -> None:
-        script = CHART_DIR / "files" / "skills" / "openshift-llm-deploy" / "scripts" / "deploy-model.sh"
+        script = CHART_DIR / "files" / "skills" / "llm-deploy" / "scripts" / "deploy-model.sh"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake_oc = root / "oc"

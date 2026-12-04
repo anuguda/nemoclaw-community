@@ -48,13 +48,13 @@ spec:
               value: {{ ternary "GET,POST,PUT,PATCH" "GET,PATCH" (eq .Values.global.sre.rbac.mode "broad-no-delete") | quote }}
             - name: PROXY_POLICY
               value: general
-            {{- if .Values.global.sre.openshiftLlmDeploy.enabled }}
+            {{- if .Values.global.sre.llmDeploy.enabled }}
             - name: PROXY_SERVICE_PROXY_NAMESPACE
               value: {{ include "sre-assistant.modelDeployNamespace" . | quote }}
             - name: PROXY_HF_SECRET_NAMESPACE
               value: {{ include "sre-assistant.modelDeployNamespace" . | quote }}
             - name: PROXY_HF_SECRET_NAME
-              value: {{ .Values.global.sre.openshiftLlmDeploy.hfTokenSecretRef.name | quote }}
+              value: {{ .Values.global.sre.llmDeploy.hfTokenSecretRef.name | quote }}
             {{- end }}
             - name: PROXY_CLIENT_TOKEN_FILE
               value: /proxy-auth/token

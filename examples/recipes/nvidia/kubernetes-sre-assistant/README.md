@@ -23,7 +23,7 @@ OpenShift client, a policy-bounded HTTPS proxy in front of the cluster API, and
 the RBAC that proxy uses. In the default `safe` mode the assistant can read
 common non-secret resources cluster-wide and scale Deployments and
 StatefulSets; it cannot read Secret contents, change RBAC, exec into Pods, or delete
-anything. Broader no-delete access and the optional `openshift-llm-deploy`
+anything. Broader no-delete access and the optional `llm-deploy`
 model deployment skill are separate, acknowledged opt-ins. The chart consumes
 the prebuilt managed image and never runs the NemoClaw CLI or bootstrap, hence
 `NemoClaw: N/A`.
@@ -227,8 +227,8 @@ without DELETE; it is not recommended for production.
 
 ### Model deployment skill
 
-`global.sre.openshiftLlmDeploy.enabled=true` requires `broad-no-delete` and
-adds the `openshift-llm-deploy` skill, which deploys models with NVIDIA Dynamo
+`global.sre.llmDeploy.enabled=true` requires `broad-no-delete` and
+adds the `llm-deploy` skill, which deploys models with NVIDIA Dynamo
 or plain vLLM using only operator-approved, digest-pinned images. The chart
 references an existing Hugging Face token Secret by name and key; neither Helm
 nor Hermes reads, copies, changes, or deletes that Secret, and the one-time
@@ -276,7 +276,7 @@ global:
     rbac:
       mode: broad-no-delete
       dangerousAcknowledgement: I_ACKNOWLEDGE_CLUSTER_WIDE_NO_DELETE
-    openshiftLlmDeploy:
+    llmDeploy:
       enabled: true
       targetNamespace: models
       hfTokenSecretRef:
@@ -290,7 +290,7 @@ exact human-run `oc adm policy add-scc-to-user` command after an admission
 failure; the skill and chart never grant that SCC or `cluster-admin`.
 
 Measured Prometheus/Thanos telemetry is another opt-in
-(`global.sre.openshiftLlmDeploy.metrics.enabled=true`). It creates a separate
+(`global.sre.llmDeploy.metrics.enabled=true`). It creates a separate
 proxy identity that can issue only `GET` to the configured monitoring Service's
 `query`/`query_range` paths. On OpenShift that identity receives the built-in
 read-only `cluster-monitoring-view` role and trusts the injected service CA.
@@ -299,7 +299,7 @@ Prometheus Service and set `metrics.caConfigMapRef.name` when its certificate is
 not anchored in the helper image's system roots.
 
 Namespace-scoped model deletion is a separate opt-in under
-`global.sre.openshiftLlmDeploy.deletion`. It requires the exact namespace,
+`global.sre.llmDeploy.deletion`. It requires the exact namespace,
 `I_ACKNOWLEDGE_NAMESPACE_MODEL_DELETE`, and at least one exact
 `apiGroup`/plural `resource`/`name` tuple in `allowedResources`. Every delete
 RBAC rule uses Kubernetes `resourceNames`; namespace scope is never treated as
@@ -309,7 +309,7 @@ always rejected and no cluster-scoped delete is granted.
 ```yaml
 global:
   sre:
-    openshiftLlmDeploy:
+    llmDeploy:
       deletion:
         enabled: true
         namespace: models
@@ -399,6 +399,32 @@ general workload detection. It accepts exact namespace names only and still
 honors the global namespace policy. An empty list inherits
 `agentConfig.scope.include_namespaces`; storage never silently monitors all
 namespaces. Recommendation mode cannot resize or delete PVCs.
+
+All four kubelet metrics queries (usage, capacity and both source timestamps)
+include exact monitored namespace selectors and the configured cluster identity.
+Returned namespaces are filtered before duplicate/value validation: unrelated
+multi-node RWX series cannot invalidate monitored samples. Duplicate or invalid
+series inside monitored namespaces, foreign cluster identities and mismatched
+source labels still fail closed; the controller never aggregates ambiguous usage.
+Explicit namespace scope is required before metrics or inventory requests.
+
+A metrics collection exception creates one persistent, scoped collector incident,
+not one utilization-unknown email per PVC. Its sanitized notification includes
+endpoint connectivity, CA/token, cluster identity and in-scope duplicate checks;
+provider response bodies and credentials are never recorded. Restarts and changing
+provider errors do not reset incident delivery. Reminders occur no sooner than
+24 hours (or the longer `notification_dedupe_seconds`), after the previous sink
+attempts complete. Each allowed sink retries independently using
+`notification_retry_seconds` and `notification_max_attempts`.
+
+Collection recovery replaces outstanding collector-failure retries with a
+retryable recovery notification. It confirms collection only, **not PVC or guest
+health**; a new failure similarly supersedes stale recovery retries. Legacy queued
+generic utilization-unknown notifications are retired only when a non-guest PVC
+is confirmed collector-dependent or its fresh sample returns. Independent guest,
+missing/stale-sample and pending-expansion incidents remain separate; unavailable
+kubelet metrics cannot authorize a resize or certify recovery. Recommendation
+mode and all existing mutation gates remain unchanged.
 
 High/Critical workload escalations include up to the last 50 collected application
 log lines inline, credential-redacted and capped at 12,000 characters. If logs
@@ -511,7 +537,7 @@ containerd 2.3.1, and Helm 4.2.1 confirmed:
 - Downloading gated `meta-llama/Llama-3.1-8B-Instruct` without a token returned
   `huggingface-authentication-required` with guidance to configure the referenced
   Kubernetes Secret and accept model terms, without printing vendor errors.
-- A live `hermes --skills openshift-llm-deploy chat -q` request used cluster
+- A live `hermes --skills llm-deploy chat -q` request used cluster
   tools to read the inference Job and its logs, checked only the configured
   Secret's metadata, and returned `TOKENLESS_AGENT_CHECK_OK`. No HF Secret
   existed, and no Secret contents were returned to the agent.
@@ -572,7 +598,7 @@ helm template test . -f values-kubernetes.yaml --api-versions agents.x-k8s.io/v1
 **Expected result:**
 
 ```text
-Ran 215 tests
+Ran 225 tests
 OK
 ```
 
@@ -640,7 +666,7 @@ start-up.
 
 ## Model deployment handoff
 
-The installed `openshift-llm-deploy/scripts/preflight-model.py` saves the complete
+The installed `llm-deploy/scripts/preflight-model.py` saves the complete
 verified deployment plan with its SHA-256 identity. After explicit final user
 confirmation, `scripts/deploy-plan.py --plan PATH --approved-plan-sha256 HASH
 --confirm` invokes the existing guarded wrapper with all required arguments and
