@@ -709,11 +709,11 @@ endpoint) confirmed:
 
 Run the local/static checks from this recipe directory:
 
-Install PyYAML and cryptography in the Python environment used for these
-checks. Model planning uses YAML; the APF tests exercise real TLS/signatures:
+Install PyYAML in the Python environment used for these checks. The model
+planning helpers use it to read the chart-managed YAML configuration:
 
 ```bash
-python3 -m pip install pyyaml cryptography
+python3 -m pip install pyyaml
 ```
 
 ```bash
@@ -729,7 +729,7 @@ helm template test . -f values-kubernetes.yaml --api-versions agents.x-k8s.io/v1
 **Expected result:**
 
 ```text
-Ran 263 tests
+Ran 215 tests
 OK
 ```
 

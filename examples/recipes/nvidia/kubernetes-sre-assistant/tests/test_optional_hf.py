@@ -13,8 +13,6 @@ import textwrap
 import types
 import unittest
 from unittest import mock
-from urllib.error import HTTPError
-from email.message import Message
 
 import yaml
 
@@ -23,11 +21,6 @@ SKILL = CHART / "files/skills/openshift-llm-deploy"
 
 
 class OptionalHfTests(unittest.TestCase):
-    def setUp(self):
-        # Imported preflight main() sets its sandbox PATH. Preserve the host
-        # environment so later Helm checks use the caller's selected binary.
-        self.enterContext(mock.patch.dict(os.environ))
-
     def download(self, token=None, error=None):
         source = (SKILL / "templates/model-download-job.yaml").read_text()
         code = textwrap.dedent(source.split("            - |\n", 1)[1].split("\n          env:", 1)[0])
@@ -73,8 +66,8 @@ class OptionalHfTests(unittest.TestCase):
     def test_access_denial_requests_secret_reference_without_leaking_exception(self):
         for status in (401, 403):
             with self.subTest(status=status):
-                error = HTTPError("https://private.example/signed-url", status,
-                                  "test-sensitive-value", Message(), None)
+                error = RuntimeError("test-sensitive-value https://private.example/signed-url")
+                error.response = types.SimpleNamespace(status_code=status)
                 _, result, output = self.download(error=error)
                 self.assertEqual(result, 1)
                 self.assertIn("MODEL_DOWNLOAD_REASON=huggingface-authentication-required", output)
@@ -88,6 +81,14 @@ class OptionalHfTests(unittest.TestCase):
         self.assertIn("MODEL_DOWNLOAD_REASON=model-download-failed", output)
         self.assertNotIn("huggingface-authentication-required", output)
         self.assertNotIn("test-sensitive-value", output)
+
+    def test_download_manifest_secret_reference_is_optional(self):
+        template = (SKILL / "templates/model-download-job.yaml").read_text()
+        self.assertIn("optional: ${HF_SECRET_OPTIONAL}", template)
+
+    def test_default_chart_token_is_optional(self):
+        values = yaml.safe_load((CHART / "values.yaml").read_text())
+        self.assertTrue(values["global"]["sre"]["openshiftLlmDeploy"]["hfTokenSecretRef"]["optional"])
 
     def test_optional_preflight_continues_past_missing_secret(self):
         module = runpy.run_path(str(SKILL / "scripts/preflight-model.py"))

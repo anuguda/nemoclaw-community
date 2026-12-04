@@ -142,6 +142,21 @@ huggingface_metadata:
     - { path: /opt/hermes/.venv/bin/python }
 {{- end }}
 {{- if $sre.openshiftLlmDeploy.enabled }}
+huggingface_metadata:
+  name: huggingface_metadata
+  endpoints:
+    - host: huggingface.co
+      port: 443
+      protocol: rest
+      enforcement: enforce
+      rules:
+        - allow: { method: GET, path: "/api/models/**" }
+        - allow: { method: GET, path: "/api/resolve-cache/models/**" }
+  binaries:
+    - { path: /usr/bin/curl }
+    - { path: /usr/local/bin/curl }
+    - { path: /usr/bin/python3* }
+    - { path: /opt/hermes/.venv/bin/python }
 vllm_recipe_metadata:
   name: vllm_recipe_metadata
   endpoints:
