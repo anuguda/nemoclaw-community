@@ -318,7 +318,7 @@ mentions; new channel conversations still require an explicit mention. Only the
 configured human/channel allowlists apply. Thread history stays scoped to the
 thread, and native compact progress is enabled without requiring native task cards.
 
-The bot loads `openshift-llm-deploy`, performs read-only preflight, and presents
+The bot loads `llm-deploy`, performs read-only preflight, and presents
 GPU, storage, pinned runtime, exposure and the saved plan. Approve that concrete
 plan in the thread before it applies resources. HF discovery is not proof of
 runtime compatibility or free GPU capacity. Startup and serving verification

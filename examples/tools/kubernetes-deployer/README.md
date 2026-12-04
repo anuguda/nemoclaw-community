@@ -95,6 +95,93 @@ references with these explicit references, falling back to the namespace's
 default ServiceAccount on first install. This preserves internal-registry
 authentication when GHCR credentials are also configured.
 
+### Published APF / OpenShell 0.1.x qualification
+
+An isolated native Kubernetes canary was exercised on 2026-11-02, using the
+published `mkhaas` chart rather than the custom compatibility build:
+
+| Artifact | Qualified reference |
+| --- | --- |
+| APF OCI chart | `oci://ghcr.io/mkhaas/apf/charts/apf`, version `0.2.2-driverconfig`, digest `sha256:b420431048303271222d449fddfb5a33526407d322af05f83747d89d4e96644c` |
+| APF service/compiler | `ghcr.io/mkhaas/apf/apf-policy-service@sha256:89d15e9303a2e0542e24a6a952215d17a6aee3abc8371b6039e946156d41b60e` (`0.1.0-driverconfig.4`) |
+| APF gateway | `ghcr.io/mkhaas/apf/apf-policy-gateway@sha256:3144410c8ebe49cd410a1d0cccc07a018496f89185917b50e6be6ae011d7017b` (`0.1.0-driverconfig.4`) |
+| OpenShell chart / CLI / runtime | `oci://ghcr.io/nvidia/openshell/helm-chart`, version `0.1.6` |
+
+Both APF image indexes contain amd64 and arm64 manifests; runtime qualification
+used amd64, Kubernetes 1.36.2 and containerd 2.3.1. Registry tag enumeration found
+`.4` although the published chart and SAW integration still defaulted to `.3`.
+Packages require owner-granted access; registry credentials belong in existing
+namespace-local pull Secrets, not Helm values or this repository.
+
+**This is a separate qualification path, not an override for this chart's
+OpenShell 0.0.116 dependency.** Use deployment-owned signing keys, a newly signed
+tier-1 bundle and verified TLS/JWT. The external APF chart needs
+`scripts/apf-chart-postrender.py` (Python + PyYAML) on every render/install/upgrade:
+APF `.4` rejects the Secret volume's symlinked trust file and a group-readable
+private key. The adapter copies those files during non-root init into owner-only
+tmpfs, mounted read-only by APF. Certificate rotation requires a pod rollout.
+Do not work around this by disabling authentication or TLS verification.
+
+For an external APF release, these are **Secret/ConfigMap references only**:
+
+```yaml
+image:
+  pullSecrets: [{name: ghcr-pull}]
+gateway:
+  image: ghcr.io/mkhaas/apf/apf-policy-gateway@sha256:3144410c8ebe49cd410a1d0cccc07a018496f89185917b50e6be6ae011d7017b
+policyService:
+  image: ghcr.io/mkhaas/apf/apf-policy-service@sha256:89d15e9303a2e0542e24a6a952215d17a6aee3abc8371b6039e946156d41b60e
+compile:
+  image: ghcr.io/mkhaas/apf/apf-policy-service@sha256:89d15e9303a2e0542e24a6a952215d17a6aee3abc8371b6039e946156d41b60e
+bundle: {existingConfigMap: apf-bundle, manifest: bundle.yaml}
+signing: {existingSecret: apf-signing}
+trustRoot: {existingConfigMap: apf-trust}
+interceptor:
+  computeDriver: kubernetes
+  gatewayEndpoint: ""
+  allowInsecureTransport: false
+  tlsSecret: apf-interceptor-tls
+```
+
+Render with `helm template ... | scripts/apf-chart-postrender.py`, then apply
+using an explicit namespace. Register the TLS endpoint in the separate
+OpenShell gateway with `binding_policy=dynamic`, `failure_policy=fail_closed`,
+the matching extension audience and a trusted CA file. APF does not register
+itself. Never install its shared demo signing key as a real trust root.
+
+Observed checks: authenticated gateway/APF registration with 14 bindings;
+plain sandbox Ready; signed admin PVC mount admitted and read-only at runtime;
+wrong target, writable mount and wrong source denied; native external-resource
+approval labels enforced; APF outage denied new admission and recovery restored
+service. Provenance Ed25519 signature verified against our generated key.
+
+**Cutover blockers:** the published mount rule admitted caller CPU/memory fields
+without our exact signed `kubernetes_config_json` resource envelope. Its provenance
+had no `exp`, so it cannot pass our existing verifier unchanged. Native
+policy/spec-digest verification, SRE proxy/provider composition, launcher behavior
+and a combined OpenClaw model turn have not been qualified on this stack. Keep the
+existing implementation and verifier unchanged until those contracts are migrated
+and exercised; do not label this a drop-in replacement. Loading a separately
+signed bundle containing `kubernetes_config_json` failed in the published
+policy-service with `unknown field kubernetes_config_json`; signing alone had
+succeeded, so compiler exit status is not proof of runtime schema acceptance.
+The canary was restored with the known-good policy at increased revision 3.
+The chart has no application readiness probes: rollout success was observed
+before the authenticated listener was usable. Check actual admission after
+rollout. Its anti-rollback counter uses `emptyDir`, unlike our retained state PVC.
+
+OpenShift 4.22.6 server-side dry-run accepted the adapted APF manifests with
+`openshift=true`; that confirms API admission, not image startup or SCC-qualified
+Pod execution. No OpenShift workload was changed. OpenShell 0.1.6 adds experimental
+shared supervisors and OpenShift UID/GID controls, but requires matching runtime
+and supervisor versions and authenticated gateways. SAW's documented lineup was
+OpenShell `0.1.2-rhaiv.6`, APF `.3`, chart `0.2.2-driverconfig`; its Podman-in-VM
+architecture is not the native Kubernetes-driver qualification above.
+
+Sources: [APF preview](https://github.com/mkhaas/apf/blob/main/driver-config-harness.md),
+[SAW APF](https://github.com/validatedpatterns-sandbox/secure-agent-workspace/blob/main/docs/apf.md),
+[OpenShell 0.1.6](https://github.com/NVIDIA/OpenShell/releases/tag/v0.1.6).
+
 ### Bootstrap, sign, then install
 
 Use a fresh, dedicated release namespace. Install `pyyaml` and `cryptography`

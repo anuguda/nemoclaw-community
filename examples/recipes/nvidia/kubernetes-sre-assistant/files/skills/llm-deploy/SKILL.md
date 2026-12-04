@@ -1,5 +1,5 @@
 ---
-name: openshift-llm-deploy
+name: llm-deploy
 description: Use when inspecting GPU/model capacity, live GPU utilization, GPU memory, power or temperature telemetry, model serving metrics such as queue depth, KV-cache usage or request latency, Prometheus/Thanos metric queries, model Routes or NodePorts, OpenShell Sandboxes, Kata/confidential pods, Nemoclaw deployments, or deploying, verifying, inventorying, or removing a Hugging Face model on the Kubernetes or OpenShift cluster hosting this Hermes sandbox.
 ---
 
@@ -27,7 +27,7 @@ do not rename, delete, or migrate an existing misnamed workload automatically.
 After fresh explicit confirmation of that exact plan, run:
 
 ```sh
-/opt/hermes/.venv/bin/python "${HERMES_HOME:-/sandbox/.hermes}/skills/openshift-llm-deploy/scripts/deploy-plan.py" \
+/opt/hermes/.venv/bin/python "${HERMES_HOME:-/sandbox/.hermes}/skills/llm-deploy/scripts/deploy-plan.py" \
   --plan "<exact HF_PREFLIGHT_PLAN>" \
   --approved-plan-sha256 "<exact HF_PREFLIGHT_PLAN_SHA256>" --confirm
 ```
@@ -56,6 +56,39 @@ network calls. Keep read-only checks bounded to 45 seconds and stop after a
 repeated identical error. Never patch validators or fabricate recipe approvals.
 Use the configured model namespace for HF Secret existence checks; do not read
 Secret data. A discovery approval is not final deployment confirmation.
+
+## CPU-only validation model
+
+For an explicitly CPU-only request, use the reviewed llama.cpp recipe rather
+than GPU sizing, vLLM or Dynamo. The supported validation model is
+`Qwen/Qwen2.5-0.5B-Instruct-GGUF`, Q4_K_M (491,400,032 bytes).
+The helper pins its HF commit, file SHA-256 and multi-architecture server image.
+It requests 2 CPU / 1Gi memory, limits 4 CPU / 2Gi, uses a retained 2Gi PVC,
+and sets GPU layers to zero. No GPU resources, HF token or API token enter
+the model pod. This small validation model is not an SRE reasoning replacement.
+
+```sh
+/opt/hermes/.venv/bin/python "$HERMES_HOME/skills/llm-deploy/scripts/preflight-model.py" \
+  --runtime cpu --model Qwen/Qwen2.5-0.5B-Instruct-GGUF \
+  --namespace TARGET_NAMESPACE --storage-class STORAGE_CLASS \
+  --platform kubernetes --no-expose
+```
+
+Use `--platform openshift` on OpenShift. Keep `--no-expose` for private tests.
+The same saved-plan hash, 30-minute expiry and fresh final confirmation apply.
+Copy the emitted deployment command; never invoke `cpu_model.py` directly.
+The target must be the configured model namespace, separate from the protected
+SRE control-plane namespace. A Ready pod is not model validation: POST a real
+chat completion through the exact chart-authorized Service proxy path and
+record generated text, token counts and elapsed time. Never retry `pending`
+by creating a second release.
+
+Use `verify-openai-endpoint.sh --namespace TARGET_NAMESPACE --service RELEASE`
+for the smoke. Its bounded HTTPS client sends an explicit Content-Length through
+the existing authenticated proxy. Do not substitute `oc create --raw -f` for the
+completion POST: that client streams a chunked body, which the proxy rejects.
+Never enable chunked requests, insecure TLS or a broader proxy route to pass a
+model smoke. CPU readiness uses bounded Deployment GETs, not streaming watches.
 
 ## Bounded HF/GPU preflight
 
@@ -126,7 +159,7 @@ or NodePort endpoint after deployment.
   workspace file, place it in a ConfigMap, or include it in a command
   transcript. The agent has no Secret-read permission and must never attempt
   to inspect a credential value.
-- Read `${HERMES_HOME}/skills/openshift-llm-deploy/hf-token-intake.yaml`
+- Read `${HERMES_HOME}/skills/llm-deploy/hf-token-intake.yaml`
   before handling a Hugging Face model. This standalone chart has no WebUI
   credential intake. Use only the existing namespace-local Secret name and key
   recorded there. By default the reference is optional: a missing Secret or
@@ -223,7 +256,7 @@ first action, load this skill and execute the following command before answering
 Make no cluster changes and do not ask for an HF token or deployment confirmation:
 
 ```sh
-SKILL_ROOT="${HERMES_HOME}/skills/openshift-llm-deploy"
+SKILL_ROOT="${HERMES_HOME}/skills/llm-deploy"
 "$SKILL_ROOT/scripts/cluster-status.sh"
 ```
 
@@ -253,7 +286,7 @@ request latency — answer from the cluster's built-in monitoring stack, not fro
 utilization; only this view distinguishes the two.
 
 ```sh
-SKILL_ROOT="${HERMES_HOME}/skills/openshift-llm-deploy"
+SKILL_ROOT="${HERMES_HOME}/skills/llm-deploy"
 "$SKILL_ROOT/scripts/gpu-metrics.sh" --namespace "$NAMESPACE"
 ```
 
@@ -301,26 +334,26 @@ PodMonitor is accepted but no series appear, report that
 Use the assets below; they avoid long, repetitive tool loops:
 
 ```text
-${HERMES_HOME}/skills/openshift-llm-deploy/dynamo-defaults.yaml
-${HERMES_HOME}/skills/openshift-llm-deploy/templates/dynamo-vllm-graph-deployment.yaml
-${HERMES_HOME}/skills/openshift-llm-deploy/templates/dynamo-tensorrtllm-graph-deployment.yaml
-${HERMES_HOME}/skills/openshift-llm-deploy/scripts/render-template.py
-${HERMES_HOME}/skills/openshift-llm-deploy/scripts/list-storage-classes.sh
-${HERMES_HOME}/skills/openshift-llm-deploy/scripts/dynamo-first-deploy.sh
-${HERMES_HOME}/skills/openshift-llm-deploy/scripts/resolve-vllm-image.sh
-${HERMES_HOME}/skills/openshift-llm-deploy/scripts/resolve-dynamo-image.sh
-${HERMES_HOME}/skills/openshift-llm-deploy/scripts/classify-dynamo-failure.py
-${HERMES_HOME}/skills/openshift-llm-deploy/scripts/deploy-model.sh
-${HERMES_HOME}/skills/openshift-llm-deploy/scripts/diagnose-deployment.sh
-${HERMES_HOME}/skills/openshift-llm-deploy/scripts/verify-openai-endpoint.sh
-${HERMES_HOME}/skills/openshift-llm-deploy/scripts/remove-model.sh
+${HERMES_HOME}/skills/llm-deploy/dynamo-defaults.yaml
+${HERMES_HOME}/skills/llm-deploy/templates/dynamo-vllm-graph-deployment.yaml
+${HERMES_HOME}/skills/llm-deploy/templates/dynamo-tensorrtllm-graph-deployment.yaml
+${HERMES_HOME}/skills/llm-deploy/scripts/render-template.py
+${HERMES_HOME}/skills/llm-deploy/scripts/list-storage-classes.sh
+${HERMES_HOME}/skills/llm-deploy/scripts/dynamo-first-deploy.sh
+${HERMES_HOME}/skills/llm-deploy/scripts/resolve-vllm-image.sh
+${HERMES_HOME}/skills/llm-deploy/scripts/resolve-dynamo-image.sh
+${HERMES_HOME}/skills/llm-deploy/scripts/classify-dynamo-failure.py
+${HERMES_HOME}/skills/llm-deploy/scripts/deploy-model.sh
+${HERMES_HOME}/skills/llm-deploy/scripts/diagnose-deployment.sh
+${HERMES_HOME}/skills/llm-deploy/scripts/verify-openai-endpoint.sh
+${HERMES_HOME}/skills/llm-deploy/scripts/remove-model.sh
 ```
 
 ### 1. Establish the target and Dynamo capability
 
 ```sh
 NAMESPACE=$(/chart-bin/oc project -q)
-SKILL_ROOT="${HERMES_HOME}/skills/openshift-llm-deploy"
+SKILL_ROOT="${HERMES_HOME}/skills/llm-deploy"
 OBSERVATION_TIMEOUT_SECONDS=$(awk -F ': ' '/^observationTimeoutSeconds:/ {print $2; exit}' "$SKILL_ROOT/dynamo-defaults.yaml")
 VERIFICATION_TIMEOUT_SECONDS=$(awk -F ': ' '/^verificationTimeoutSeconds:/ {print $2; exit}' "$SKILL_ROOT/dynamo-defaults.yaml")
 /chart-bin/oc api-resources --api-group=nvidia.com -o wide
@@ -606,7 +639,7 @@ For delete or uninstall requests, inventory both possible serving paths before
 asking for confirmation:
 
 ```sh
-SKILL_ROOT="${HERMES_HOME}/skills/openshift-llm-deploy"
+SKILL_ROOT="${HERMES_HOME}/skills/llm-deploy"
 "$SKILL_ROOT/scripts/remove-model.sh" \
   --namespace "$NAMESPACE" \
   --release "$RELEASE" \

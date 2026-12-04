@@ -23,7 +23,7 @@ OpenShift client, a policy-bounded HTTPS proxy in front of the cluster API, and
 the RBAC that proxy uses. In the default `safe` mode the assistant can read
 common non-secret resources cluster-wide and scale Deployments and
 StatefulSets; it cannot read Secret contents, change RBAC, exec into Pods, or delete
-anything. Broader no-delete access and the optional `openshift-llm-deploy`
+anything. Broader no-delete access and the optional `llm-deploy`
 model deployment skill are separate, acknowledged opt-ins. The chart consumes
 the prebuilt managed image and never runs the NemoClaw CLI or bootstrap, hence
 `NemoClaw: N/A`.
@@ -47,12 +47,12 @@ Pod Security `restricted`, or equivalent platform admission). A namespace write
 allowlist alone cannot prevent privileged/hostPath Pods. Do not reuse the
 privileged OpenShell supervisor namespace as the model target.
 
-The optional `openshift-llm-deploy` skill now has an explicit `--runtime cpu`
+The optional `llm-deploy` skill now has an explicit `--runtime cpu`
 path using a pinned llama.cpp image and the exact public
 `Qwen/Qwen2.5-0.5B-Instruct-GGUF` Q4_K_M artifact. It uses no GPU resources or
 HF credentials. The saved-plan hash, immutable model/image identity, namespace
 and runner binding, expiry and final confirmation still apply. See the
-[skill's CPU instructions](files/skills/openshift-llm-deploy/SKILL.md#cpu-only-validation-model).
+[skill's CPU instructions](files/skills/llm-deploy/SKILL.md#cpu-only-validation-model).
 A Ready Deployment is not proof of inference: validate an actual completion
 through the chart-authorized model Service proxy.
 
@@ -133,10 +133,24 @@ value; do not copy one cluster's issuer to another. OpenShift image ownership
 conflicts were resolved with explicit server-side field ownership on the isolated
 canary release, not by replacing unrelated resources.
 
-Qualification limits: SMTP delivery was not tested because transport/sender
-credentials were unavailable. OpenClaw has compatibility tests, not a live
-qualification from this run. Do not treat these results as production HA,
-certificate renewal or per-tool semantic authorization.
+On 2026-10-30, the isolated OpenShift canary was requalified with signed APF
+revision 3 and `nvidia/nvidia/nemotron-3.5-super-vl` through Inference Hub.
+The Keychain credential was provisioned through a dedicated Kubernetes Secret,
+not Helm values. Signature and canonical spec-digest verification passed.
+Hermes read current CPU-model Pod state and reported Ready with no actual issue.
+The existing deployment's bounded email helper was reused with one explicit
+operator recipient, immutable report preview and confirmation token. The internal
+SMTP relay accepted that one report; mailbox receipt was not independently
+verified because Outlook MCP required authentication. The existing relay uses
+unauthenticated internal SMTP on port 25, not TLS. Only its exact host/port and
+Python binary were added to signed sandbox egress. No recurring email job was
+enabled, and the temporary helper/report were removed afterward. This validates
+one-time OpenShift delivery, not native Kubernetes email or a permanent scheduled
+Hermes email integration.
+
+Qualification limits: OpenClaw has compatibility tests, not a live qualification
+from these runs. Do not treat these results as production HA, certificate renewal
+or per-tool semantic authorization.
 
 ## Screenshot
 
@@ -337,8 +351,8 @@ without DELETE; it is not recommended for production.
 
 ### Model deployment skill
 
-`global.sre.openshiftLlmDeploy.enabled=true` requires `broad-no-delete` and
-adds the `openshift-llm-deploy` skill, which deploys models with NVIDIA Dynamo
+`global.sre.llmDeploy.enabled=true` requires `broad-no-delete` and
+adds the `llm-deploy` skill, which deploys models with NVIDIA Dynamo
 or plain vLLM using only operator-approved, digest-pinned images. The chart
 references an existing Hugging Face token Secret by name and key; neither Helm
 nor Hermes reads, copies, changes, or deletes that Secret, and the one-time
@@ -386,7 +400,7 @@ global:
     rbac:
       mode: broad-no-delete
       dangerousAcknowledgement: I_ACKNOWLEDGE_CLUSTER_WIDE_NO_DELETE
-    openshiftLlmDeploy:
+    llmDeploy:
       enabled: true
       targetNamespace: models
       hfTokenSecretRef:
@@ -400,7 +414,7 @@ exact human-run `oc adm policy add-scc-to-user` command after an admission
 failure; the skill and chart never grant that SCC or `cluster-admin`.
 
 Measured Prometheus/Thanos telemetry is another opt-in
-(`global.sre.openshiftLlmDeploy.metrics.enabled=true`). It creates a separate
+(`global.sre.llmDeploy.metrics.enabled=true`). It creates a separate
 proxy identity that can issue only `GET` to the configured monitoring Service's
 `query`/`query_range` paths. On OpenShift that identity receives the built-in
 read-only `cluster-monitoring-view` role and trusts the injected service CA.
@@ -409,7 +423,7 @@ Prometheus Service and set `metrics.caConfigMapRef.name` when its certificate is
 not anchored in the helper image's system roots.
 
 Namespace-scoped model deletion is a separate opt-in under
-`global.sre.openshiftLlmDeploy.deletion`. It requires the exact namespace,
+`global.sre.llmDeploy.deletion`. It requires the exact namespace,
 `I_ACKNOWLEDGE_NAMESPACE_MODEL_DELETE`, and at least one exact
 `apiGroup`/plural `resource`/`name` tuple in `allowedResources`. Every delete
 RBAC rule uses Kubernetes `resourceNames`; namespace scope is never treated as
@@ -419,7 +433,7 @@ always rejected and no cluster-scoped delete is granted.
 ```yaml
 global:
   sre:
-    openshiftLlmDeploy:
+    llmDeploy:
       deletion:
         enabled: true
         namespace: models
@@ -668,7 +682,7 @@ containerd 2.3.1, and Helm 4.2.1 confirmed:
 - Downloading gated `meta-llama/Llama-3.1-8B-Instruct` without a token returned
   `huggingface-authentication-required` with guidance to configure the referenced
   Kubernetes Secret and accept model terms, without printing vendor errors.
-- A live `hermes --skills openshift-llm-deploy chat -q` request used cluster
+- A live `hermes --skills llm-deploy chat -q` request used cluster
   tools to read the inference Job and its logs, checked only the configured
   Secret's metadata, and returned `TOKENLESS_AGENT_CHECK_OK`. No HF Secret
   existed, and no Secret contents were returned to the agent.
@@ -709,11 +723,11 @@ endpoint) confirmed:
 
 Run the local/static checks from this recipe directory:
 
-Install PyYAML in the Python environment used for these checks. The model
-planning helpers use it to read the chart-managed YAML configuration:
+Install PyYAML and cryptography in the Python environment used for these
+checks. Model planning uses YAML; the APF tests exercise real TLS/signatures:
 
 ```bash
-python3 -m pip install pyyaml
+python3 -m pip install pyyaml cryptography
 ```
 
 ```bash
@@ -729,7 +743,7 @@ helm template test . -f values-kubernetes.yaml --api-versions agents.x-k8s.io/v1
 **Expected result:**
 
 ```text
-Ran 215 tests
+Ran 269 tests
 OK
 ```
 
@@ -797,7 +811,7 @@ start-up.
 
 ## Model deployment handoff
 
-The installed `openshift-llm-deploy/scripts/preflight-model.py` saves the complete
+The installed `llm-deploy/scripts/preflight-model.py` saves the complete
 verified deployment plan with its SHA-256 identity. After explicit final user
 confirmation, `scripts/deploy-plan.py --plan PATH --approved-plan-sha256 HASH
 --confirm` invokes the existing guarded wrapper with all required arguments and

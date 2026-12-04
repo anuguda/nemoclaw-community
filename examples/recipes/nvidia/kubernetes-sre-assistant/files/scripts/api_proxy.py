@@ -136,12 +136,65 @@ def exact_delete_allowlist() -> set[tuple[str, str, str]]:
     return allowed
 
 
+# The protected advanced policy permits only namespaced application APIs.
+# RBAC is additive and cannot exclude system namespaces; enforce that boundary
+# here, before forwarding with the proxy identity. No collection DELETEs.
+APPLICATION_RESOURCES = {
+    "": {"pods", "services", "configmaps", "persistentvolumeclaims"},
+    "apps": {"deployments", "statefulsets", "daemonsets", "replicasets"},
+    "batch": {"jobs", "cronjobs"},
+    "networking.k8s.io": {"ingresses", "networkpolicies"},
+    "route.openshift.io": {"routes"},
+    "autoscaling": {"horizontalpodautoscalers"},
+    "policy": {"poddisruptionbudgets"},
+    "nvidia.com": {"dynamographdeployments"},
+    "serving.kserve.io": {"inferenceservices", "servingruntimes"},
+    "nim.opendatahub.io": {"nimservices", "nimcaches", "nimpipelines"},
+}
+
+
+def protected_namespace(namespace: str | None) -> bool:
+    extra = os.environ.get("PROXY_PROTECTED_NAMESPACES", "").split(",")
+    return bool(
+        not namespace or namespace in {"default", "kube", "openshift", "etcd", *extra}
+        or namespace.startswith(("kube-", "openshift-", "etcd-", "trustee-"))
+    )
+
+
+def secret_existence_response(target: str) -> bytes:
+    # Construct from the validated target, never from upstream Secret data,
+    # labels or annotations (which may themselves contain credentials).
+    _, namespace, _, name, _, _ = resource_target(target)
+    return json.dumps({"apiVersion": "v1", "kind": "Secret",
+                       "metadata": {"name": name, "namespace": namespace}}).encode()
+
+
+def application_write_allowed(parsed, method: str) -> bool:
+    group, namespace, resource, name, subresource, tail = parsed
+    write_namespaces = {n for n in os.environ.get("PROXY_WRITE_NAMESPACES", "").split(",") if n}
+    if write_namespaces and namespace not in write_namespaces:
+        return False
+    if protected_namespace(namespace) or resource not in APPLICATION_RESOURCES.get(group, set()):
+        return False
+    if group == "" and resource == "services" and subresource == "proxy":
+        return bool(method == "POST" and namespace == os.environ.get("PROXY_SERVICE_PROXY_NAMESPACE")
+                    and name and re.fullmatch(r"http:[a-z0-9][a-z0-9-]*:8000", name)
+                    and tail == ("v1", "chat", "completions"))
+    if tail or (subresource and not (group == "apps" and resource in {"deployments", "statefulsets"} and subresource == "scale")):
+        return False
+    if name in {"kubernetes", "kube-root-ca.crt", "openshift-service-ca.crt"}:
+        return False
+    if method == "DELETE":
+        return bool(name and not subresource and resource != "persistentvolumeclaims")
+    return method in {"POST", "PUT", "PATCH"}
+
+
 def hf_secret_check(target: str, method: str, policy: str) -> bool:
     """Only a canonical GET of the configured HF Secret may return existence."""
     namespace = os.environ.get("PROXY_HF_SECRET_NAMESPACE", "")
     name = os.environ.get("PROXY_HF_SECRET_NAME", "")
     return bool(
-        policy == "general" and method == "GET" and namespace and name
+        policy in {"general", "protected-advanced"} and method == "GET" and namespace and name
         and target == f"/api/v1/namespaces/{namespace}/secrets/{name}"
     )
 
@@ -182,6 +235,12 @@ def request_allowed(target: str, method: str, policy: str) -> bool:
     if parsed is None:
         return method == "GET"
     _api_group, namespace, resource, _name, subresource, _tail = parsed
+    # Broad workload remediation does not grant a route around this proxy.
+    if method != "GET" and _api_group in {
+        "rbac.authorization.k8s.io", "authorization.k8s.io",
+        "authentication.k8s.io", "certificates.k8s.io",
+    }:
+        return False
     if resource == "secrets":
         return hf_secret_check(target, method, policy)
     if resource == "serviceaccounts" and subresource == "token":
@@ -372,12 +431,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 # Never read/forward the upstream body, including errors or
                 # annotations. Keep 'oc get secret NAME -o name' compatible.
                 if upstream.status == 200:
-                    payload = json.dumps({
-                        "apiVersion": "v1", "kind": "Secret",
-                        "metadata": {"name": os.environ["PROXY_HF_SECRET_NAME"],
-                                     "namespace": os.environ["PROXY_HF_SECRET_NAMESPACE"]},
-                    }).encode("utf-8")
-                    self.send_payload(200, payload)
+                    self.send_payload(200, secret_existence_response(target))
                 else:
                     status = upstream.status if upstream.status in (403, 404) else 502
                     self.reject(status, "hf_secret_not_found" if status == 404 else "hf_secret_check_unavailable")

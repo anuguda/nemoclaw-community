@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 import unittest
 
-PATH = Path(__file__).resolve().parents[1] / 'files/skills/openshift-llm-deploy/scripts/cpu_model.py'
+PATH = Path(__file__).resolve().parents[1] / 'files/skills/llm-deploy/scripts/cpu_model.py'
 spec = importlib.util.spec_from_file_location('cpu_model_recipe', PATH)
 cpu = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cpu)

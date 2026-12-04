@@ -18,7 +18,7 @@ global:
       # and the ordered ConfigMap chunk names (files/sre-skills.parts.json).
       # scripts/build-sre-skills-bundle.py rewrites both; rendering fails when
       # they disagree with the committed files.
-      sha256: d5da8e798c3a78d9bb06f4c78ce08ec3742b163d87b44ce10d8a50bb5b876157
+      sha256: 4549a658a3aaeaa7a6872ece89f0a312a34be0bb8160e17db67182d51150055e
       parts:
         - sre-skills.part-000
     # Immutable multi-architecture Python image for the API proxies and the
@@ -34,6 +34,21 @@ global:
       arm64:
         url: https://mirror.openshift.com/pub/openshift-v4/arm64/clients/ocp/4.20.38/openshift-client-linux.tar.gz
         sha256: d3d49702e1d485a614545de69c7c68f95253835f9915728d8b4e4e50b91d1ecf
+    slackRemediation:
+      # Explicitly opt in before allowing Slack-requested workload changes.
+      enabled: false
+    storageDiagnostics:
+      # Optional read-only PVC/PV, StorageClass and Ceph metadata diagnosis.
+      # Independent of autoheal storage expansion and external Lustre telemetry.
+      enabled: false
+    reports:
+      enabled: false
+      # Infrastructure and Hugging Face have separate native cron schedules.
+      schedule: "30 9 * * *"
+      huggingFaceSchedule: "35 9 * * *"
+      timeZone: America/Los_Angeles
+      channel: ""
+      topN: 10
     rbac:
       # read-only: GET-only proxy and RBAC; default for Slack chat.
       # safe: read common non-secret resources cluster-wide and scale only
@@ -68,7 +83,7 @@ global:
       # Admit only Agent Sandbox Pods to the proxy ports. The bearer token
       # remains the authorization boundary after this network admission.
       enabled: true
-    openshiftLlmDeploy:
+    llmDeploy:
       enabled: false
       # Empty uses the Helm release namespace. Set an explicit namespace only
       # when Helm is authorized to create the model-runner ServiceAccount there.

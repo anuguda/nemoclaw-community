@@ -439,7 +439,7 @@ def build_email(
             [
                 "Opening a link never deploys a model. Deployment starts only after you sign in",
                 "to Hermes and press the approval button; Hermes then runs its existing guarded",
-                "openshift-llm-deploy workflow and asks for final confirmation before apply.",
+                "llm-deploy workflow and asks for final confirmation before apply.",
                 "",
             ]
         )
@@ -447,7 +447,7 @@ def build_email(
         plain_lines.extend(
             [
                 "This deployment has no WebUI approval surface. Ask Hermes through its API or",
-                "terminal to run the guarded openshift-llm-deploy workflow for a listed model.",
+                "terminal to run the guarded llm-deploy workflow for a listed model.",
                 "",
             ]
         )

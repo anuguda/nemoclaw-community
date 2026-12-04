@@ -85,7 +85,7 @@ GitOps-owned children: update the owning configuration when supported, otherwise
 explain what must be changed by its owner. An investigation request alone does not
 authorize mutations. Scheduled reports are read-only and never authorize fixes.
 When asked in a Hugging Face report thread to deploy a model, load the installed
-openshift-llm-deploy SKILL.md and follow its saved-plan execution workflow. Resolve
+llm-deploy SKILL.md and follow its saved-plan execution workflow. Resolve
 the exact model ID from that thread; ask if ambiguous. Report preflight results,
 GPU/storage/runtime requirements, and the concrete plan. Obtain approval for that
 plan before applying it. Do not infer model compatibility from the discovery report.
